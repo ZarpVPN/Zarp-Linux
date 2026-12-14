@@ -56,7 +56,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest['version'], release.version())
         self.assertEqual({p['platform'] for p in manifest['packages']}, set(release.ASSETS))
 
-    def test_notes_use_versions_from_the_release_manifest(self):
+    def test_engine_versions_stay_in_manifest(self):
         versions = {'zapret2': 'pinned-test-commit', 'sing-box': '99.2.3', 'xray': '99.4.5'}
         manifest = json.loads((self.runtime / 'integrity.json').read_text())
         manifest['versions'] = versions
@@ -66,8 +66,11 @@ class ReleaseTests(unittest.TestCase):
         output = self.work / 'release'
         release.collect(self.work / 'artifacts', output)
         notes = (output / 'notes.md').read_text(encoding='utf-8')
-        for name, value in versions.items():
-            self.assertIn('| ' + name + ' | `' + value + '` |', notes)
+        headings = [line for line in notes.splitlines() if line.startswith('## ')]
+        self.assertEqual(headings, ['## Download', '## Verify the download'])
+        manifest = json.loads((output / 'release-manifest.json').read_text())
+        for package in manifest['packages']:
+            self.assertEqual(package['runtime'], versions)
 
     def test_partial_release_is_rejected(self):
         self.stage('ubuntu')

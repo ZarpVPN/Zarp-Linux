@@ -25,11 +25,8 @@ def release_notes(source_version, packages):
     downloads = '| System | Package |\n| --- | --- |\n'
     downloads += '\n'.join(f'| {label} | [{ASSETS[platform]}]({base}{ASSETS[platform]}) |' for platform, label in PLATFORMS.items())
     checksums = '\n'.join(entries[platform]['sha256'] + '  ' + ASSETS[platform] for platform in ASSETS)
-    versions = packages[0]['runtime']
-    runtimes = '| Engine | Version |\n| --- | --- |\n'
-    runtimes += '\n'.join(f'| {name} | `{value}` |' for name, value in versions.items())
     template = Template((ROOT / 'resources/release-notes.md').read_text(encoding='utf-8'))
-    return template.substitute(version=source_version, downloads=downloads, checksums=checksums, runtimes=runtimes)
+    return template.substitute(downloads=downloads, checksums=checksums)
 
 def version():
     match = re.search(r'^const Version = "([^"]+)"$', (ROOT / 'internal/core/types.go').read_text(), re.M)
