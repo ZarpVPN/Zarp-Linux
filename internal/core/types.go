@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const Version = "0.3.5"
+const Version = "1.9.0"
 
 type Transport string
 
