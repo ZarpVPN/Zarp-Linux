@@ -185,6 +185,72 @@ func TestQuickScanCountsOnlyConfirmedCandidates(t *testing.T) {
 		t.Fatal("wrong pair selected")
 	}
 }
+
+func TestConnectUsesFirstConfirmedCandidateWithoutFillingQuickQuota(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Settings.QuickCount = 3
+	e := testEngine(&fakeBackend{}, cfg)
+	defer closeEngine(t, e)
+	if err := e.Start("connect", "", false); err != nil {
+		t.Fatal(err)
+	}
+	waitEngine(t, e, "connected")
+	if saved := e.Config(); saved.Selected != "warp-q-google3" || len(saved.Results) != 2 {
+		t.Fatal("connect did not stop after the first candidate that passed both checks and connected")
+	}
+}
+
+func TestLegacyMigrationKeepsWARPAndItsLastKnownServer(t *testing.T) {
+	previous := DefaultConfig()
+	previous.Sources = []Source{
+		{ID: "old", URL: "https://old.example/list", Servers: []Profile{{ID: "old-server"}}},
+		{ID: "recent", URL: "https://recent.example/list", Servers: []Profile{{ID: "chosen-server"}}},
+	}
+	previous.Selected = "warp-q-google6@chosen-server"
+	previous.KeepSingleSource()
+	if previous.Settings.Source != "warp" || len(previous.Sources) != 1 || previous.Sources[0].ID != "recent" {
+		t.Fatal("migration must retain the identifiable custom server without activating it")
+	}
+	previous.Selected = "warp-q-google6"
+	previous.Sources = append(previous.Sources, Source{ID: "other"})
+	previous.KeepSingleSource()
+	if len(previous.Sources) != 0 || len(previous.LegacySources) != 2 {
+		t.Fatal("migration must not guess when old WARP settings identify no custom server")
+	}
+}
+
+func TestAutomaticManualMigrationKeepsAllProfiles(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Sources = []Source{{ID: "manual", Servers: []Profile{{ID: "a"}, {ID: "b"}}}}
+	cfg.Settings.Source = "manual"
+	cfg.KeepSingleSource()
+	if cfg.Settings.Source != "manual" || len(cfg.Sources) != 1 || len(cfg.Sources[0].Servers) != 2 {
+		t.Fatal("migration changed active transport or discarded manual profiles")
+	}
+}
+
+func TestFailedSourceReplacementKeepsTheCurrentConnectionSettings(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Sources = []Source{{ID: "current", URL: "https://current.example/list", Servers: []Profile{{ID: "chosen"}}}}
+	cfg.Settings.Source = "current"
+	cfg.Settings.Server = "chosen"
+	cfg.Settings.PerApp = true
+	cfg.Settings.Applications = []string{"/usr/bin/test-browser"}
+	e := testEngine(&fakeBackend{}, cfg)
+	defer closeEngine(t, e)
+	if _, err := e.SaveSource(context.Background(), Source{ID: "replacement", URL: "https://replacement.example/list"}); err == nil {
+		t.Fatal("an offline replacement succeeded")
+	}
+	for _, mode := range []string{"warp", "current"} {
+		if err := e.Update(func(config *Config) error { config.Settings.Source = mode; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := e.Config()
+	if len(saved.Sources) != 1 || saved.Sources[0].ID != "current" || saved.Settings.Server != "chosen" || !saved.Settings.PerApp {
+		t.Fatal("switching modes discarded the saved server or application preferences")
+	}
+}
 func TestNoImplicitPlainConnection(t *testing.T) {
 	b := &fakeBackend{unapplied: true}
 	e := testEngine(b, DefaultConfig())

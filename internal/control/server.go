@@ -211,13 +211,14 @@ func (s *Server) Dispatch(ctx context.Context, r Request) (any, error) {
 		return nil, s.Engine.Disconnect(ctx)
 	case "import":
 		var p struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
+			Options *core.SourceOptions `json:"options,omitempty"`
+			Name    string              `json:"name"`
+			Value   string              `json:"value"`
 		}
 		if err := parameters(r.Params, &p); err != nil {
 			return nil, err
 		}
-		return s.importSource(p.Name, p.Value)
+		return s.importConfiguredSource(ctx, p.Name, p.Value, p.Options)
 	case "remove_source":
 		var p struct {
 			ID string `json:"id"`
@@ -231,10 +232,8 @@ func (s *Server) Dispatch(ctx context.Context, r Request) (any, error) {
 					c.Sources = append(c.Sources[:i], c.Sources[i+1:]...)
 					if c.Settings.Source == p.ID {
 						c.Settings.Source = "warp"
-						c.Settings.Server = ""
-						c.Settings.PerApp = false
-						c.Settings.Routes = nil
 					}
+					c.Settings.Server = ""
 					return nil
 				}
 			}
@@ -273,7 +272,11 @@ func (s *Server) Dispatch(ctx context.Context, r Request) (any, error) {
 	}
 }
 
-func (s *Server) importSource(name, value string) (any, error) {
+func (s *Server) importSource(ctx context.Context, name, value string) (any, error) {
+	return s.importConfiguredSource(ctx, name, value, nil)
+}
+
+func (s *Server) importConfiguredSource(ctx context.Context, name, value string, options *core.SourceOptions) (any, error) {
 	name = strings.TrimSpace(name)
 	value = strings.TrimSpace(value)
 	if len(name) > 128 || strings.ContainsAny(name, "\x00\r\n") || len(value) > 2*1024*1024 {
@@ -291,25 +294,17 @@ func (s *Server) importSource(name, value string) (any, error) {
 		source.URL = value
 		source.ID = "source-" + core.Fingerprint(value)[:24]
 	} else {
-		profiles, _, err := core.ParseSubscription([]byte(value))
+		profile, err := core.ParseProfile(value)
 		if err != nil {
 			return nil, err
 		}
-		source.Servers = profiles
-		source.ID = "source-" + core.Fingerprint(profiles)[:24]
+		source.Servers = []core.Profile{profile}
+		source.ID = "source-" + core.Fingerprint(source.Servers)[:24]
 	}
-	err := s.Engine.Update(func(c *core.Config) error {
-		if len(c.Sources) >= 32 {
-			return errors.New("too many sources")
-		}
-		for _, v := range c.Sources {
-			if v.ID == source.ID {
-				return errors.New("source already exists")
-			}
-		}
-		c.Sources = append(c.Sources, source)
-		return nil
-	})
+	source, err := s.Engine.ImportSource(ctx, source, options)
+	if err != nil {
+		return nil, err
+	}
 	return core.Object{"id": source.ID, "servers": len(source.Servers), "subscription": source.URL != ""}, err
 }
 

@@ -139,17 +139,73 @@ func (r Result) Score() int {
 }
 
 type Config struct {
-	Schema    int               `json:"schema"`
-	Settings  Settings          `json:"settings"`
-	Sources   []Source          `json:"sources"`
-	Custom    []Strategy        `json:"custom,omitempty"`
-	Results   map[string]Result `json:"results"`
-	Selected  string            `json:"selected,omitempty"`
-	Bootstrap map[string]string `json:"bootstrap,omitempty"`
+	Schema        int               `json:"schema"`
+	Settings      Settings          `json:"settings"`
+	LegacySources []Source          `json:"legacySources,omitempty"`
+	Sources       []Source          `json:"sources"`
+	Custom        []Strategy        `json:"custom,omitempty"`
+	Results       map[string]Result `json:"results"`
+	Selected      string            `json:"selected,omitempty"`
+	Bootstrap     map[string]string `json:"bootstrap,omitempty"`
 }
 
 func DefaultConfig() Config {
 	return Config{Schema: 1, Settings: Settings{Source: "warp", QuickCount: 3, TimeoutSeconds: 12, IPv6: true, DNS: "1.1.1.1", AutoReconnect: true, DisconnectOnExit: true, Language: "ru", IsolateTests: true, AutoUpdateZapret: true}, Sources: []Source{}, Results: map[string]Result{}, Bootstrap: map[string]string{}}
+}
+
+// KeepSingleSource imports the configured server from older settings. With WARP
+// selected, a saved pair can identify the last server when its ID is unique.
+func (c *Config) KeepSingleSource() {
+	// Keep every ambiguous entry available for an explicit import in the editor.
+	if len(c.Sources) > 1 || (len(c.Sources) == 1 && c.Sources[0].URL == "" && len(c.Sources[0].Servers) > 1) {
+		c.LegacySources = slices.Clone(c.Sources)
+		for i := range c.LegacySources {
+			if c.LegacySources[i].URL != "" {
+				c.LegacySources[i].Servers = nil
+			}
+		}
+	}
+	_, profileID, _ := strings.Cut(c.Selected, "@")
+	if c.Settings.Server != "" {
+		profileID = c.Settings.Server
+	}
+	keep := func(source Source) {
+		if source.URL == "" && len(source.Servers) > 1 {
+			index := slices.IndexFunc(source.Servers, func(p Profile) bool { return p.ID == profileID })
+			if index < 0 {
+				// Preserve the previously active automatic list until explicitly replaced.
+				c.Sources = []Source{source}
+				return
+			}
+			source.Servers = []Profile{source.Servers[index]}
+		}
+		c.Sources = []Source{source}
+	}
+	if c.Settings.Source != "warp" {
+		for _, source := range c.Sources {
+			if source.ID == c.Settings.Source {
+				keep(source)
+				return
+			}
+		}
+		return // Invalid configurations still fail validation.
+	}
+	if len(c.Sources) == 1 {
+		keep(c.Sources[0])
+		return
+	}
+	var matches []Source
+	for _, source := range c.Sources {
+		if slices.ContainsFunc(source.Servers, func(p Profile) bool { return p.ID == profileID }) {
+			matches = append(matches, source)
+		}
+	}
+	c.Sources = []Source{}
+	if len(matches) == 1 {
+		keep(matches[0])
+	} else {
+		c.Settings.Server = ""
+	}
 }
 
 func Fingerprint(values ...any) string {
@@ -159,6 +215,9 @@ func Fingerprint(values ...any) string {
 }
 
 func ValidateSettings(s Settings, sources []Source) error {
+	if len(sources) > 1 {
+		return errors.New("only one custom server source can be configured")
+	}
 	if s.QuickCount < 1 || s.QuickCount > 20 || s.TimeoutSeconds < 3 || s.TimeoutSeconds > 60 {
 		return errors.New("invalid search limits")
 	}
@@ -221,9 +280,6 @@ func ValidateSettings(s Settings, sources []Source) error {
 	}
 	if s.PerApp && len(s.Applications) == 0 {
 		return errors.New("select at least one application")
-	}
-	if s.Source == "warp" && (s.PerApp || len(s.Routes) > 0) {
-		return errors.New("routing and application selection require a custom server")
 	}
 	return nil
 }

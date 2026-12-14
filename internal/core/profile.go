@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var uuidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -86,7 +87,8 @@ func ParseProfile(link string) (Profile, error) {
 	if !slices.Contains([]string{"none", "tls", "reality"}, p.Security) {
 		return p, errors.New("unsupported security mode")
 	}
-	if p.Protocol != "vless" && (p.Security != "tls" || p.Network != "tcp") {
+	if (p.Protocol == "trojan" && (p.Security != "tls" || p.Network == "xhttp")) ||
+		(p.Protocol == "hysteria2" && (p.Security != "tls" || p.Network != "tcp")) {
 		return p, errors.New("unsupported protocol transport combination")
 	}
 	if p.Security == "none" {
@@ -196,6 +198,11 @@ func ParseProfile(link string) (Profile, error) {
 				}
 			}
 			p.Extra = json.RawMessage(extra)
+		} else if padding := q.Get("x_padding_bytes"); padding != "" {
+			if !validXHTTPPadding(padding) {
+				return p, errors.New("invalid XHTTP padding")
+			}
+			p.Extra, _ = json.Marshal(map[string]string{"xPaddingBytes": padding})
 		}
 		for _, pin := range strings.Split(q.Get("pcs"), ",") {
 			if pin == "" {
@@ -216,12 +223,61 @@ func ParseProfile(link string) (Profile, error) {
 	}, u.Fragment)
 	if len(p.Name) > 128 {
 		p.Name = p.Name[:128]
+		for !utf8.ValidString(p.Name) {
+			p.Name = p.Name[:len(p.Name)-1]
+		}
 	}
 	if p.Name == "" {
 		p.Name = strings.ToUpper(p.Protocol) + " " + p.Host
 	}
-	p.ID = "server-" + Fingerprint(p)[:24]
+	p.ID = stableProfileID(p)
 	return p, nil
+}
+
+func stableProfileID(p Profile) string {
+	p.Name, p.ID = "", ""
+	return "server-" + Fingerprint(p)[:24]
+}
+
+// Translate selections made before display names were removed from the ID.
+func (c *Config) UpgradeProfileIDs() {
+	for i := range c.Sources {
+		source := &c.Sources[i]
+		var unique []Profile
+		seen := map[string]bool{}
+		for _, p := range source.Servers {
+			old := p.ID
+			p.ID = stableProfileID(p)
+			if old != "" && old == c.Settings.Server {
+				c.Settings.Server = p.ID
+			}
+			if old != "" && strings.HasSuffix(c.Selected, "@"+old) {
+				c.Selected = strings.TrimSuffix(c.Selected, old) + p.ID
+			}
+			if !seen[p.ID] {
+				unique = append(unique, p)
+				seen[p.ID] = true
+			}
+		}
+		source.Servers = unique
+	}
+}
+
+func validXHTTPPadding(value string) bool {
+	first, last, ranged := strings.Cut(value, "-")
+	parse := func(bound string) (int, bool) {
+		if len(bound) == 0 || len(bound) > 6 || bound[0] < '1' || bound[0] > '9' {
+			return 0, false
+		}
+		n, err := strconv.Atoi(bound)
+		return n, err == nil
+	}
+	min, valid := parse(first)
+	if !valid || !ranged {
+		return valid
+	}
+	max, valid := parse(last)
+	return valid && max >= min
 }
 
 func decode64(text string) ([]byte, error) {

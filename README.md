@@ -122,7 +122,7 @@ Requires Go 1.24+, Python 3, PySide6 and native nfqws2 build dependencies. See [
 
 ## Privacy
 
-Zarp has no telemetry. Settings and credentials stay on your machine. Connections use your selected VPN provider and HTTPS connectivity checks. Update checks contact GitHub; WARP installation downloads from Cloudflare's official repository. Subscriptions and optional GeoIP/GeoSite downloads use the addresses you configure.
+Zarp has no telemetry. Settings and credentials stay on your machine. Connections use your selected VPN provider and HTTPS connectivity checks. The desktop checks GitHub Releases for a newer Linux version at startup. Runtime update checks also contact GitHub. WARP installation downloads from Cloudflare's official repository. Subscriptions and optional GeoIP/GeoSite downloads use the addresses you configure.
 
 ## License
 

@@ -54,13 +54,21 @@ func run() error {
 		return err
 	}
 	cfg := core.DefaultConfig()
-	configPath := filepath.Join(*state, "config.json")
-	if err := storage.Read(configPath, &cfg); err != nil && !errors.Is(err, os.ErrNotExist) {
+	configPath := filepath.Join(*state, "connection-config.json")
+	err := storage.Read(configPath, &cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		err = storage.Read(filepath.Join(*state, "config.json"), &cfg)
+		if err == nil {
+			cfg.KeepSingleSource()
+		}
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("stored_configuration_invalid")
 	}
 	if cfg.Schema != 1 {
 		return errors.New("unsupported_configuration_schema")
 	}
+	cfg.UpgradeProfileIDs()
 	if err := core.ValidateSettings(cfg.Settings, cfg.Sources); err != nil {
 		return errors.New("stored_configuration_invalid")
 	}

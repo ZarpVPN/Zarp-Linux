@@ -53,17 +53,18 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Snapshot struct {
-	Version     string       `json:"version"`
-	State       string       `json:"state"`
-	Detail      string       `json:"detail"`
-	Done        int          `json:"done"`
-	Total       int          `json:"total"`
-	Active      string       `json:"active,omitempty"`
-	Measurement *Measurement `json:"measurement,omitempty"`
-	Results     []Result     `json:"results"`
-	Candidates  []Object     `json:"candidates"`
-	Events      []Event      `json:"events"`
-	Demo        bool         `json:"demo"`
+	SourceRevision uint64       `json:"sourceRevision"`
+	Version        string       `json:"version"`
+	State          string       `json:"state"`
+	Detail         string       `json:"detail"`
+	Done           int          `json:"done"`
+	Total          int          `json:"total"`
+	Active         string       `json:"active,omitempty"`
+	Measurement    *Measurement `json:"measurement,omitempty"`
+	Results        []Result     `json:"results"`
+	Candidates     []Object     `json:"candidates"`
+	Events         []Event      `json:"events"`
+	Demo           bool         `json:"demo"`
 }
 
 type Engine struct {
@@ -85,6 +86,7 @@ type Engine struct {
 	shutdown                context.CancelFunc
 	demo                    bool
 	generation              uint64
+	sourceRevision          uint64
 	losses                  []time.Time
 }
 
@@ -107,7 +109,7 @@ func (e *Engine) Config() Config { e.mu.Lock(); defer e.mu.Unlock(); return clon
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := Snapshot{Version: Version, State: e.state, Detail: e.detail, Done: e.done, Total: e.total, Active: e.activeID, Events: append([]Event{}, e.events...), Demo: e.demo, Results: []Result{}, Candidates: []Object{}}
+	s := Snapshot{SourceRevision: e.sourceRevision, Version: Version, State: e.state, Detail: e.detail, Done: e.done, Total: e.total, Active: e.activeID, Events: append([]Event{}, e.events...), Demo: e.demo, Results: []Result{}, Candidates: []Object{}}
 	if e.measurement != nil {
 		m := *e.measurement
 		s.Measurement = &m
@@ -249,8 +251,13 @@ func (e *Engine) run(ctx context.Context, cfg Config, kind, id string, full bool
 		cfg.Sources[i].Servers = servers
 		cfg.Sources[i].Updated = time.Now().UTC()
 		e.mu.Lock()
-		e.config.Sources = cfg.Sources
-		saveErr := e.save(e.config)
+		next := e.config
+		next.Sources = cfg.Sources
+		saveErr := e.save(next)
+		if saveErr == nil {
+			e.config = next
+			e.sourceRevision++
+		}
 		e.mu.Unlock()
 		if saveErr != nil {
 			return errors.New("subscription_save_failed")
@@ -318,7 +325,7 @@ func (e *Engine) run(ctx context.Context, cfg Config, kind, id string, full bool
 	e.mu.Lock()
 	e.total = len(candidates)
 	e.mu.Unlock()
-	confirmed := 0
+	var verified []Candidate
 	for i, c := range candidates {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -347,7 +354,6 @@ func (e *Engine) run(ctx context.Context, cfg Config, kind, id string, full bool
 				r.LatencyMS = (first.LatencyMS + second.LatencyMS) / 2
 				r.Endpoint = second.Endpoint
 				r.Independent = c.Profile == nil && first.Endpoint != "" && second.Endpoint != "" && first.Endpoint != second.Endpoint
-				confirmed++
 			} else {
 				testErr = secondErr
 			}
@@ -377,20 +383,33 @@ func (e *Engine) run(ctx context.Context, cfg Config, kind, id string, full bool
 		if saveErr != nil {
 			return errors.New("results_save_failed")
 		}
-		if !full && confirmed >= cfg.Settings.QuickCount {
-			break
+		if !r.Confirmed {
+			continue
+		}
+		if kind == "connect" {
+			if err = e.apply(ctx, c, cfg); err == nil {
+				return nil
+			}
+			if err.Error() == "cleanup_failed" {
+				return err
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			e.setState("searching", "searching")
+		} else {
+			verified = append(verified, c)
+			if kind == "scan" && !full && len(verified) >= cfg.Settings.QuickCount {
+				break
+			}
 		}
 	}
 	if kind == "test" {
 		e.setState("idle", "tests_finished")
 		return nil
 	}
-	slices.SortStableFunc(candidates, func(a, b Candidate) int { return cfg.Results[a.ID()].Score() - cfg.Results[b.ID()].Score() })
-	for _, c := range candidates {
-		r := cfg.Results[c.ID()]
-		if !r.OK || !r.Confirmed || r.Fingerprint != fingerprint {
-			continue
-		}
+	slices.SortStableFunc(verified, func(a, b Candidate) int { return cfg.Results[a.ID()].Score() - cfg.Results[b.ID()].Score() })
+	for _, c := range verified {
 		if err = e.apply(ctx, c, cfg); err == nil {
 			return nil
 		}
@@ -624,24 +643,70 @@ func (e *Engine) disconnect(ctx context.Context, user bool) error {
 
 func (e *Engine) Close(ctx context.Context) error { e.shutdown(); return e.Disconnect(ctx) }
 
+type SourceOptions struct {
+	Endpoints []string `json:"endpoints"`
+	IPv6      bool     `json:"ipv6"`
+	DNS       string   `json:"dns"`
+}
+
+func (e *Engine) SaveSource(ctx context.Context, source Source) (Source, error) {
+	return e.ImportSource(ctx, source, nil)
+}
+
+func (e *Engine) ImportSource(ctx context.Context, source Source, options *SourceOptions) (Source, error) {
+	work, finish, err := e.externalWork(ctx)
+	if err != nil {
+		return Source{}, err
+	}
+	defer finish()
+	cfg := e.Config()
+	if source.URL != "" {
+		if err := e.downloadSource(work, &source, cfg); err != nil {
+			return Source{}, err
+		}
+	}
+	if err := work.Err(); err != nil {
+		return Source{}, err
+	}
+	if len(cfg.Sources) == 0 || cfg.Sources[0].ID != source.ID {
+		cfg.Settings.Server = ""
+	}
+	if cfg.Settings.Source != "warp" {
+		cfg.Settings.Source = source.ID
+	}
+	cfg.Sources = []Source{source}
+	if options != nil {
+		cfg.Settings.Source = source.ID
+		cfg.Settings.Endpoints = options.Endpoints
+		cfg.Settings.DNS = options.DNS
+		cfg.Settings.IPv6 = options.IPv6
+		if err := ValidateSettings(cfg.Settings, cfg.Sources); err != nil {
+			return Source{}, err
+		}
+	}
+	if err := e.commitSource(work, cfg); err != nil {
+		return Source{}, err
+	}
+	return source, nil
+}
+
 func (e *Engine) Refresh(ctx context.Context, id string) error {
 	work, finish, err := e.externalWork(ctx)
 	if err != nil {
 		return err
 	}
 	defer finish()
-	ctx = work
 	cfg := e.Config()
-	var source *Source
-	for i := range cfg.Sources {
-		if cfg.Sources[i].ID == id {
-			source = &cfg.Sources[i]
-			break
-		}
-	}
-	if source == nil || source.URL == "" {
+	if len(cfg.Sources) != 1 || cfg.Sources[0].ID != id || cfg.Sources[0].URL == "" {
 		return errors.New("unknown subscription")
 	}
+	if err := e.downloadSource(work, &cfg.Sources[0], cfg); err != nil {
+		return err
+	}
+	return e.commitSource(work, cfg)
+}
+
+func (e *Engine) downloadSource(ctx context.Context, source *Source, cfg Config) error {
 	data, err := e.backend.DownloadSubscription(ctx, source.URL, cfg, e.emit)
 	if err != nil {
 		e.emit("subscription_failed_using_cache")
@@ -654,12 +719,24 @@ func (e *Engine) Refresh(ctx context.Context, id string) error {
 	source.Servers = servers
 	source.Updated = time.Now().UTC()
 	e.emit(fmt.Sprintf("subscription_updated:%d:%d", len(servers), skipped))
+	return nil
+}
+
+func (e *Engine) commitSource(ctx context.Context, cfg Config) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err = e.save(cfg); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.save(cfg); err != nil {
 		return errors.New("subscription_save_failed")
 	}
+	e.sourceRevision++
 	e.config = cfg
+	if selector, ok := e.backend.(interface{ SelectSource(string) }); ok {
+		selector.SelectSource(cfg.Settings.Source)
+	}
+	e.generation++
 	return nil
 }
 

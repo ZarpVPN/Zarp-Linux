@@ -125,6 +125,25 @@ class DesktopIntegrationTests(unittest.TestCase):
             self.assertGreater(dialog.width(),300);self.assertGreater(dialog.height(),100);dialog.close()
         preset=dialogs.PresetDialog(self.window,{'id':'custom-test','name':'Test','direct':'geoip:private','proxy':'domain:example.com','block':'keyword:ads'},True);preset.show();QTest.qWait(50);preset.grab().save(str(output/'13-preset.png'));preset.save();self.assertIsNotNone(preset.result)
 
+    def test_cached_choice_and_refresh_update_without_network(self):
+        from desktop.dialogs import ConnectionDialog
+        self.window.timer.stop()
+        config=self.window.config
+        config['settings'].update(source='sub',server='one')
+        source={'id':'sub','url':'https://example.com/list','servers':[
+            {'id':'one','host':'one.example'}, {'id':'two','host':'two.example'}]}
+        config['sources']=[source]
+        dialog=ConnectionDialog(self.window)
+        dialog.server.setCurrentIndex(2)
+        source['servers']=[{'id':'two','host':'two.example'}, {'id':'three','host':'three.example'}]
+        self.window.changed.emit()
+        self.assertEqual(dialog.server.currentData(),'two')
+        self.assertEqual(dialog.server.itemText(2),'three.example')
+        calls=[]
+        self.window.call=lambda command,*args:calls.append(command)
+        dialog.save()
+        self.assertEqual(calls,['configure'])
+
     def test_server_import_and_routing_preferences_reach_the_daemon(self):
         from desktop.dialogs import ConnectionDialog,RoutingDialog
         connection=ConnectionDialog(self.window);connection.use_proxy.setChecked(True);connection.link.setPlainText('vless://eb799b6d-443f-4540-9f56-333221145321@example.com:443?security=tls&type=ws&path=%2Fvpn#Preview')

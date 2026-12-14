@@ -21,6 +21,7 @@ def payload(stage,runtime):
     for name in ('zarpd','zarpctl'):copy(ROOT/'build'/name,stage/'usr/lib/zarp'/name,True)
     copy(ROOT/'build/zarpctl',stage/'usr/bin/zarpctl',True)
     for module in (ROOT/'desktop').glob('*.py'):copy(module,stage/'usr/lib/zarp/desktop'/module.name,module.name=='zarp.py')
+    (stage/'usr/lib/zarp/version.txt').write_text(VERSION+'\n',encoding='ascii')
     for folder in ('fonts','lang'):
         for member in (ROOT/'resources'/folder).glob('*'):
             if member.is_file():copy(member,stage/'usr/lib/zarp/resources'/folder/member.name)

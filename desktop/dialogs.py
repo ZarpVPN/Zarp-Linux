@@ -131,57 +131,207 @@ class SettingsDialog(Dialog):
 
 class ConnectionDialog(Dialog):
     def __init__(self,window):
-        super().__init__(window,window.t('endpoint.title'),640,457);self.heading(self.t('endpoint.title'));self.use_proxy=Toggle(self.t('proxy.enable'),self);self.use_proxy.setGeometry(20,52,600,28);self.source_id='';self.loading=False
-        self.warp_panel=QWidget(self);self.warp_panel.setGeometry(20,88,600,258);label(self.warp_panel,self.t('endpoint.warp'),2,0,590,22,10.5,bold=True);label(self.warp_panel,self.t('endpoint.hint'),2,24,596,42,9.5,DIM,wrap=True)
-        self.endpoints=QPlainTextEdit(self.warp_panel);self.endpoints.setGeometry(0,64,600,128);self.endpoints.setFont(QFont('DejaVu Sans Mono',10));self.endpoint_status=label(self.warp_panel,'',2,197,596,30,9.5,BAD,wrap=True);self.reset=button(self.warp_panel,self.t('endpoint.reset'),0,222,205,callback=lambda:self.endpoints.clear());button(self.warp_panel,self.t('warpPlus.title'),450,222,150,callback=lambda:self.open(AccountDialog))
-        self.server_panel=QWidget(self);self.server_panel.setGeometry(20,88,600,258);label(self.server_panel,self.t('proxy.hint'),2,0,596,82,9.5,DIM,wrap=True)
-        self.link=QPlainTextEdit(self.server_panel);self.link.setGeometry(0,90,600,92);self.link.setFont(QFont('DejaVu Sans Mono',10));self.link.setAccessibleName(self.t('proxy.link'));self.link_status=label(self.server_panel,'',2,186,596,38,9.5,DIM,wrap=True);self.ipv6=Toggle(self.t('proxy.ipv6'),self.server_panel);self.ipv6.setGeometry(0,228,230,28);label(self.server_panel,self.t('proxy.dns'),240,228,110,28,9.5);self.dns=QLineEdit(self.server_panel);self.dns.setGeometry(430,227,170,32)
-        self.note(self.t('endpoint.applies'),22,357,596,40);self.save_button=button(self,self.t('btn.save'),392,406,110,True,self.save);button(self,self.t('btn.close'),510,406,110,callback=self.close)
-        cfg=window.config or {'settings':{},'sources':[]};settings=cfg['settings'];self.use_proxy.setChecked(settings.get('source','warp')!='warp');self.ipv6.setChecked(settings.get('ipv6',True));self.dns.setText(settings.get('dns','1.1.1.1'));self.endpoints.setPlainText('\n'.join(settings.get('endpoints') or []))
-        source=next((s for s in cfg['sources'] if s['id']==settings.get('source')),None)
-        if source:
-            self.source_id=source['id'];self.link.setPlainText(source.get('url') or '\n'.join(profile_uri(p) for p in source.get('servers',[])));self.link.setPlaceholderText(('Сохранено серверов: ' if self.t.code=='ru' else 'Saved servers: ')+str(len(source.get('servers',[]))))
-        self.initial=self.values();self.use_proxy.toggled.connect(self.validate);self.link.textChanged.connect(self.validate);self.endpoints.textChanged.connect(self.validate);self.dns.textChanged.connect(self.validate);self.ipv6.toggled.connect(self.validate);self.validate()
-    def values(self):return (self.use_proxy.isChecked(),self.link.toPlainText().strip(),self.endpoints.toPlainText().strip(),self.ipv6.isChecked(),self.dns.text())
+        super().__init__(window,window.t('endpoint.title'),640,497)
+        self.heading(self.t('endpoint.title'))
+        self.use_proxy=Toggle(self.t('proxy.enable'),self)
+        self.use_proxy.setGeometry(20,52,600,28)
+        self.loading=False
+
+        self.warp_panel=QWidget(self)
+        self.warp_panel.setGeometry(20,88,600,258)
+        label(self.warp_panel,self.t('endpoint.warp'),2,0,590,22,10.5,bold=True)
+        label(self.warp_panel,self.t('endpoint.hint'),2,24,596,42,9.5,DIM,wrap=True)
+        self.endpoints=QPlainTextEdit(self.warp_panel)
+        self.endpoints.setGeometry(0,64,600,128)
+        self.endpoints.setFont(QFont('DejaVu Sans Mono',10))
+        self.endpoint_status=label(self.warp_panel,'',2,197,596,30,9.5,BAD,wrap=True)
+        self.reset=button(self.warp_panel,self.t('endpoint.reset'),0,222,205,callback=self.endpoints.clear)
+        button(self.warp_panel,self.t('warpPlus.title'),450,222,150,callback=lambda:self.open(AccountDialog))
+
+        self.server_panel=QWidget(self)
+        self.server_panel.setGeometry(20,88,600,298)
+        hint=label(self.server_panel,self.t('proxy.hint'),2,0,596,82,9.5,DIM,wrap=True)
+        self.link=QPlainTextEdit(self.server_panel)
+        self.link.setGeometry(0,90,600,92)
+        self.link.setFont(QFont('DejaVu Sans Mono',10))
+        self.link.setAccessibleName(self.t('proxy.link'))
+        self.link_status=label(self.server_panel,'',2,186,596,38,9.5,DIM,wrap=True)
+        self.server=QComboBox(self.server_panel)
+        self.server.setGeometry(0,224,600,32)
+        self.server.setAccessibleName(self.t('proxy.server'))
+        self.ipv6=Toggle(self.t('proxy.ipv6'),self.server_panel)
+        self.ipv6.setGeometry(0,266,230,28)
+        label(self.server_panel,self.t('proxy.dns'),240,266,110,28)
+        self.dns=QLineEdit(self.server_panel)
+        self.dns.setGeometry(430,265,170,32)
+
+        self.note(self.t('endpoint.applies'),22,397,596,40)
+        self.save_button=button(self,self.t('btn.save'),392,446,110,True,self.save)
+        button(self,self.t('btn.close'),510,446,110,callback=self.close)
+
+        cfg=window.config or {}
+        settings=cfg.get('settings',{})
+        saved_source=next(iter(cfg.get('sources') or []),{})
+        self.source_id=saved_source.get('id','')
+        self.subscription=bool(saved_source.get('url'))
+        self.manual_list=not self.subscription and len(saved_source.get('servers') or [])>1
+        self.use_proxy.setChecked(settings.get('source','warp')!='warp')
+        self.ipv6.setChecked(settings.get('ipv6',True))
+        self.dns.setText(settings.get('dns','1.1.1.1'))
+        self.endpoints.setPlainText('\n'.join(settings.get('endpoints') or []))
+        profiles=saved_source.get('servers') or []
+        self.link.setPlainText(saved_source.get('url') or (profile_uri(profiles[0]) if len(profiles)==1 else ''))
+        self.saved_profiles=profiles
+        self.populate_servers(profiles,settings.get('server',''))
+        self.legacy=QComboBox(self.server_panel)
+        self.legacy.setGeometry(0,48,600,34)
+        self.legacy.addItem(self.t('proxy.server'),'')
+        for old in cfg.get('legacySources') or []:
+            if old.get('url'):
+                from urllib.parse import urlparse
+                self.legacy.addItem(old.get('name','')+' - '+(urlparse(old['url']).hostname or ''),old['url'])
+            else:
+                for profile in old.get('servers') or []:
+                    self.legacy.addItem(profile.get('name') or profile['host'],profile_uri(profile))
+        self.legacy.setVisible(self.legacy.count()>1)
+        if self.legacy.count()>1:
+            hint.setText(self.t('proxy.link'))
+            hint.setFixedHeight(46)
+        self.legacy.activated.connect(lambda i:self.link.setPlainText(self.legacy.itemData(i) or self.initial[1]))
+
+        self.initial=self.values()
+        self.use_proxy.toggled.connect(self.change_mode)
+        self.link.textChanged.connect(self.validate)
+        self.endpoints.textChanged.connect(self.validate)
+        self.dns.textChanged.connect(self.validate)
+        self.ipv6.toggled.connect(self.validate)
+        self.server.currentIndexChanged.connect(self.validate)
+        self.window.changed.connect(self.sync_servers)
+        self.validate()
+
+    def populate_servers(self,profiles,selected):
+        with QSignalBlocker(self.server):
+            self.server.clear()
+            self.server.addItem(self.t('proxy.automatic'),'')
+            if self.subscription or self.manual_list:
+                for profile in profiles:
+                    self.server.addItem(profile.get('name') or profile['host'],profile['id'])
+                index=self.server.findData(selected)
+                if index<0 and selected:
+                    self.server.addItem(self.t('proxy.serverUnavailable'),selected)
+                    index=self.server.count()-1
+                self.server.setCurrentIndex(max(0,index))
+
+    def sync_servers(self):
+        if not self.subscription or self.loading:return
+        source=next(iter((self.window.config or {}).get('sources') or []),{})
+        profiles=source.get('servers') or []
+        if source.get('id')==self.source_id and profiles!=self.saved_profiles:
+            self.saved_profiles=profiles
+            self.populate_servers(profiles,self.server.currentData())
+            self.validate()
+
+    def values(self):
+        return (self.use_proxy.isChecked(),self.link.toPlainText().strip(),
+                self.endpoints.toPlainText().strip(),self.ipv6.isChecked(),
+                self.dns.text(),self.server.currentData())
+
+    def change_mode(self,enabled):
+        if self.loading or (enabled and not self.initial[1] and not self.manual_list):
+            self.validate()
+            return
+        self.loading=True
+        self.validate()
+        def saved():
+            self.loading=False
+            self.initial=(enabled,*self.initial[1:])
+            self.validate()
+        def failed(_):
+            self.use_proxy.setChecked(self.initial[0])
+            self.loading=False
+            self.validate()
+        self.window.update_settings({'source':self.source_id if enabled else 'warp'},saved,failed)
+
     def validate(self):
         import ipaddress,urllib.parse
-        proxy=self.use_proxy.isChecked();self.server_panel.setVisible(proxy);self.warp_panel.setVisible(not proxy);valid=True
+        proxy=self.use_proxy.isChecked()
+        self.server_panel.setVisible(proxy)
+        self.warp_panel.setVisible(not proxy)
+        valid=True
+        self.endpoint_status.setText('')
         try:
             for value in self.endpoints.toPlainText().splitlines():
                 if value.strip():
-                    host,port=value.strip().rsplit(':',1);ipaddress.ip_address(host.strip('[]'));assert 1<=int(port)<=65535
-            self.endpoint_status.setText('')
-        except (ValueError,AssertionError):valid=False;self.endpoint_status.setText(self.t('endpoint.invalid'))
-        self.reset.setVisible(bool(self.endpoints.toPlainText().strip()));value=self.link.toPlainText().strip()
-        if proxy:
-            try:ipaddress.ip_address(self.dns.text().strip())
-            except ValueError:valid=False;self.link_status.setText(self.t('proxy.dnsInvalid'))
-            if value:
-                parsed=urllib.parse.urlparse(value);good=parsed.scheme in ('https','vless','trojan','hy2','hysteria2') and bool(parsed.hostname)
-                valid=valid and good;self.link_status.setText(self.t('proxy.subscription',parsed.hostname) if good and parsed.scheme=='https' else self.t('proxy.scheme') if not good else parsed.scheme.upper()+': '+str(parsed.hostname));self.link_status.setStyleSheet('color:'+(DIM if good else BAD))
-            elif not self.source_id:valid=False;self.link_status.clear()
-        self.save_button.setEnabled(valid and not self.loading and (self.values()!=self.initial or value.startswith('https://')))
-    def save(self):
-        self.loading=True;self.validate();settings={'endpoints':[v.strip() for v in self.endpoints.toPlainText().splitlines() if v.strip()],'ipv6':self.ipv6.isChecked(),'dns':self.dns.text().strip()}
-        def failed(error):self.loading=False;self.validate();self.link_status.setText(self.window.message(error));self.link_status.setStyleSheet('color:'+BAD)
-        def configure(source):
-            settings['source']=source;settings['server']=''
-            if source=='warp':settings.update({'routes':[],'perApp':False})
-            def done():self.loading=False;self.initial=self.values();self.window.load_config();self.accept()
-            self.window.update_settings(settings,done,failed)
-        if not self.use_proxy.isChecked():configure('warp');return
+                    host,port=value.strip().rsplit(':',1)
+                    ipaddress.ip_address(host.strip('[]'))
+                    if not 1<=int(port)<=65535:
+                        raise ValueError()
+        except ValueError:
+            valid=False
+            self.endpoint_status.setText(self.t('endpoint.invalid'))
+        self.reset.setVisible(bool(self.endpoints.toPlainText().strip()))
         value=self.link.toPlainText().strip()
-        if not value:configure(self.source_id);return
-        if self.source_id and value==self.initial[1]:
-            if value.startswith('https://'):self.window.call('refresh',{'id':self.source_id},lambda _:configure(self.source_id),failed)
-            else:configure(self.source_id)
-            return
-        def imported(info):
-            self.source_id=info['id']
+        self.server.setVisible(self.subscription or self.manual_list)
+        self.server.setEnabled((self.subscription or self.manual_list) and value==self.initial[1] and not self.loading)
+        busy=self.window.snapshot.get('state') in ('preparing','searching','connecting','connected','disconnecting')
+        self.use_proxy.setEnabled(not self.loading and not busy)
+        if proxy:
+            try:
+                ipaddress.ip_address(self.dns.text().strip())
+                parsed=urllib.parse.urlparse(value)
+                good=parsed.scheme in ('https','vless','trojan','hy2','hysteria2') and bool(parsed.hostname) and '\n' not in value
+                valid=valid and (good or (self.manual_list and not value))
+                status=self.t('proxy.subscription',parsed.hostname) if good and parsed.scheme=='https' else parsed.scheme.upper() if good else self.t('proxy.scheme')
+                if self.manual_list and not value:
+                    good=True
+                    status=self.t('proxy.server')
+                self.link_status.setText(status)
+                self.link_status.setStyleSheet('color:'+(DIM if good else BAD))
+            except ValueError:
+                valid=False
+                self.link_status.setText(self.t('proxy.dnsInvalid'))
+        self.save_button.setEnabled(valid and not self.loading and (self.values()!=self.initial or (proxy and value.startswith('https://'))))
+
+    def save(self):
+        self.loading=True
+        self.validate()
+        settings={'endpoints':[v.strip() for v in self.endpoints.toPlainText().splitlines() if v.strip()]}
+        if self.use_proxy.isChecked():
+            settings.update(ipv6=self.ipv6.isChecked(),dns=self.dns.text().strip())
+        value=self.link.toPlainText().strip()
+
+        def failed(error):
+            self.loading=False
+            self.validate()
+            self.link_status.setText(self.window.message(error))
+            self.link_status.setStyleSheet('color:'+BAD)
+
+        def configure(source):
+            settings['source']=source
+            if source!='warp':
+                settings['server']=self.server.currentData() if value==self.initial[1] else ''
+            def done():
+                self.loading=False
+                self.initial=self.values()
+                self.window.load_config()
+                self.accept()
+            self.window.update_settings(settings,done,failed)
+
+        if not self.use_proxy.isChecked():
+            configure('warp')
+        elif value==self.initial[1]:
+            if self.subscription and self.values()==self.initial:
+                self.window.call('refresh',{'id':self.source_id},lambda _:configure(self.source_id),failed)
+            else:
+                configure(self.source_id)
+        else:
             if value.startswith('https://'):
-                self.link_status.setText(self.t('proxy.subscriptionLoading'));self.window.call('refresh',{'id':self.source_id},lambda _:configure(self.source_id),failed)
-            else:configure(self.source_id)
-        self.window.call('import',{'name':'Мой сервер' if self.t.code=='ru' else 'My server','value':value},imported,failed)
+                self.link_status.setText(self.t('proxy.subscriptionLoading'))
+            def imported(info):
+                self.loading=False
+                self.window.load_config()
+                self.accept()
+            self.window.call('import',{'value':value,'options':settings},imported,failed)
 
 class AccountDialog(Dialog):
     def __init__(self,window):

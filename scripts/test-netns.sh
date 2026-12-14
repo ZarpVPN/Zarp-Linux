@@ -21,4 +21,4 @@ chmod 755 "$work/runtime/nfqws2" "$work/runtime/sing-box" "$work/runtime/xray"
 ip link set lo up
 export ZARP_TEST_RUNTIME="$work/runtime"
 export ZARP_PROJECT_ROOT="$PWD"
-build/linux-netns.test -test.run '^TestNetns' -test.v -test.timeout 90s
+"${ZARP_PACKET_BINARY:-build/linux-netns.test}" -test.run '^TestNetns' -test.v -test.timeout 90s

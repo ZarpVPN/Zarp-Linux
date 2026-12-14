@@ -66,11 +66,23 @@ func TestUnixControlLifecycleAndRequestValidation(t *testing.T) {
 		t.Fatal("stalled client prevented service shutdown")
 	}
 }
-func TestImportDoesNotReturnCredentialOrSubscriptionURL(t *testing.T) {
-	e := core.NewEngine(&core.DemoBackend{}, core.DefaultConfig(), func(core.Config) error { return nil }, true)
+
+type subscriptionBackend struct {
+	core.DemoBackend
+	body string
+}
+
+func (b *subscriptionBackend) DownloadSubscription(context.Context, string, core.Config, func(string)) ([]byte, error) {
+	return []byte(b.body), nil
+}
+
+func TestImportReplacesOneSourceWithoutReturningCredentials(t *testing.T) {
+	backend := &subscriptionBackend{body: "trojan://subscription-fixture@cached.example:443"}
+	e := core.NewEngine(backend, core.DefaultConfig(), func(core.Config) error { return nil }, true)
 	defer e.Close(context.Background())
 	s := &Server{Engine: e}
-	result, err := s.importSource("Example", "trojan://private-password@example.com:443")
+	ctx := context.Background()
+	result, err := s.importSource(ctx, "Example", "trojan://private-password@example.com:443")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,12 +90,48 @@ func TestImportDoesNotReturnCredentialOrSubscriptionURL(t *testing.T) {
 	if strings.Contains(string(data), "private-password") {
 		t.Fatal("credential leaked in import result")
 	}
-	result, err = s.importSource("Subscription", "https://example.com/list?token=secret-token")
+	before := e.Config()
+	invalid := &core.SourceOptions{DNS: "127.0.0.1"}
+	if _, err := s.importConfiguredSource(ctx, "Replacement", "trojan://fixture@new.example:443", invalid); err == nil {
+		t.Fatal("invalid options accepted")
+	}
+	if core.Fingerprint(before) != core.Fingerprint(e.Config()) {
+		t.Fatal("failed import changed the previous configuration")
+	}
+	const url = "https://example.com/list?token=secret-token"
+	result, err = s.importSource(ctx, "Subscription", url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data, _ = json.Marshal(result)
 	if strings.Contains(string(data), "secret-token") {
 		t.Fatal("subscription token leaked")
+	}
+	cfg := e.Config()
+	if len(cfg.Sources) != 1 || cfg.Sources[0].URL != url || len(cfg.Sources[0].Servers) != 1 {
+		t.Fatal("import did not replace the previous source")
+	}
+	if err = e.Update(func(c *core.Config) error {
+		c.Settings.Source = cfg.Sources[0].ID
+		c.Settings.Server = cfg.Sources[0].Servers[0].ID
+		c.Settings.PerApp = true
+		c.Settings.Applications = []string{"/usr/bin/test-browser"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.importSource(ctx, "Subscription", url); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Update(func(c *core.Config) error { c.Settings.Source = "warp"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	backend.body = ""
+	if _, err = s.importSource(ctx, "Replacement", "https://other.example/list"); err == nil {
+		t.Fatal("accepted an empty replacement subscription")
+	}
+	saved := e.Config()
+	if len(saved.Sources) != 1 || saved.Sources[0].URL != url || saved.Settings.Server != cfg.Sources[0].Servers[0].ID || !saved.Settings.PerApp {
+		t.Fatal("switching to WARP or failing to refresh discarded the server settings")
 	}
 }

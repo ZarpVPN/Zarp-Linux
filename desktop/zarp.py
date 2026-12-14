@@ -10,6 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 from desktop.client import rpc,Job,Reply
 from desktop.model import Preferences,Translation,LANGUAGES
+from desktop.updates import check_latest
 from desktop.widgets import *
 
 class Window(QMainWindow):
@@ -26,6 +27,11 @@ class Window(QMainWindow):
         self.progress=QProgressBar(self.body);self.progress.setGeometry(50,390,280,4);self.progress.setTextVisible(False);self.progress.hide()
         self.hint=label(self.body,'',20,404,340,52,8.5,DIM,wrap=True);self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_toggle=button(self.body,'',22,462,110,callback=self.toggle_log);self.log_toggle.setStyleSheet('QPushButton{background:transparent;border:0;color:'+DIM+';padding:0;text-align:left;}QPushButton:hover{color:'+TEXT+';}')
+        self.release=None
+        self.update_checked=False
+        self.update_link=button(self.body,'',147,462,211,callback=self.open_release)
+        self.update_link.setStyleSheet('QPushButton{background:transparent;border:0;color:'+ACCENT+';padding:0;text-align:right;}QPushButton:hover{text-decoration:underline;}')
+        self.update_link.hide()
         self.log=QPlainTextEdit(self.body);self.log.setReadOnly(True);self.log.setGeometry(14,494,352,176);self.log.setFont(QFont('DejaVu Sans Mono',11));self.log.setStyleSheet('background:'+PANEL+';color:'+DIM+';border:0;border-radius:0;padding:6px;');self.log.hide()
         self.demo_badge=label(self.body,'ДЕМО · без сети',242,466,118,20,8,DIM);self.demo_badge.setAlignment(Qt.AlignmentFlag.AlignRight);self.demo_badge.setVisible(demo);self.demo_badge.setToolTip('Все результаты смоделированы. Сеть и аккаунт WARP не используются.')
         self.height_animation=QVariantAnimation(self);self.height_animation.setDuration(170);self.height_animation.setEasingCurve(QEasingCurve.Type.OutCubic);self.height_animation.valueChanged.connect(lambda value:self.setFixedHeight(int(value)))
@@ -33,6 +39,31 @@ class Window(QMainWindow):
         self.tray=QSystemTrayIcon(app_icon(OFF),self);self.tray_menu=QMenu();self.tray.setContextMenu(self.tray_menu);self.tray.activated.connect(lambda reason:self.restore() if reason==QSystemTrayIcon.ActivationReason.Trigger else None)
         if QSystemTrayIcon.isSystemTrayAvailable():self.tray.show()
         self.timer=QTimer(self);self.timer.setInterval(250);self.timer.timeout.connect(self.poll);self.timer.start();self.retranslate();self.load_config();self.poll()
+        if not demo:
+            try:version=(ROOT/'version.txt').read_text(encoding='ascii').strip()
+            except (OSError,ValueError):version=None
+            if version:self.check_for_release(version)
+
+    def check_for_release(self,version):
+        if self.demo or self.update_checked or not isinstance(version,str) or not version:return
+        self.update_checked=True
+        self.job(lambda:check_latest(version),self.show_release,lambda _:None)
+
+    def show_release(self,release):
+        if self.exiting or release is None:return
+        self.release=release
+        self.update_release_label()
+        self.update_link.show()
+
+    def update_release_label(self):
+        if self.release is None:return
+        caption=self.t('update.download',self.release[0])
+        self.update_link.setText(caption)
+        self.update_link.setToolTip(caption)
+
+    def open_release(self):
+        if self.release is not None:
+            QDesktopServices.openUrl(QUrl(self.release[1]))
     def job(self,function,success=None,failure=None):
         if not hasattr(self,'retired_jobs'):
             self.retired_jobs=[];self.reap_timer=QTimer(self);self.reap_timer.setInterval(25);self.reap_timer.timeout.connect(self.reap_jobs)
@@ -53,10 +84,17 @@ class Window(QMainWindow):
         self.reap_jobs();self.pool.waitForDone();QApplication.instance().quit()
     def call(self,command,params=None,success=None,failure=None):self.job(lambda:rpc(self.path,command,params,self.demo),success,failure)
     def load_config(self):
-        if self.config_loading:return
+        if self.config_loading:
+            self.reload_pending=True
+            return
         self.config_loading=True
         def loaded(config):
-            self.config_loading=False;self.config=config;self.t=Translation(config['settings']['language']);self.retranslate();self.changed.emit()
+            self.config_loading=False
+            if getattr(self,'reload_pending',False):
+                self.reload_pending=False
+                self.load_config()
+                return
+            self.config=config;self.t=Translation(config['settings']['language']);self.retranslate();self.changed.emit()
             if not self.did_autoconnect:
                 self.did_autoconnect=True
                 if self.preferences.data['autoConnect'] and config.get('selected'):QTimer.singleShot(200,self.toggle)
@@ -67,11 +105,16 @@ class Window(QMainWindow):
         self.polling=True
         def loaded(snapshot):
             self.polling=False;self.snapshot=snapshot;self.render()
-            if self.config is None:self.load_config()
+            self.check_for_release(snapshot.get('version'))
+            revision=snapshot.get('sourceRevision',0)
+            if self.config is None or revision!=getattr(self,'source_revision',0):
+                self.source_revision=revision
+                self.load_config()
             self.changed.emit()
         def failed(error):self.polling=False;self.power.set_state('off');self.detail.setText(self.message(error));self.status.setText('Служба недоступна' if self.t.code=='ru' else 'Service unavailable')
         self.call('status',success=loaded,failure=failed)
     def retranslate(self):
+        self.update_release_label()
         self.language.setAccessibleName(self.t('main.languageTip'));self.settings.setAccessibleName(self.t('main.settingsTip'))
         self.language.setToolTip(self.t('main.languageTip'));self.settings.setToolTip(self.t('main.settingsTip'));self.log_toggle.setText(self.t('main.logHide' if self.log_expanded else 'main.logShow'));self.tray_menu.clear()
         for text,fn in [('tray.open',self.restore),('tray.connect',self.toggle),('tray.settings',self.open_settings),('tray.exit',self.exit_app)]:self.tray_menu.addAction(self.t(text),fn)

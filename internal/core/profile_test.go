@@ -4,9 +4,29 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const vlessTest = "vless://7822b3d8-506a-401e-992c-2784c932ead0@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fedge#Example"
+
+func TestDisplayNameIsNotServerIdentity(t *testing.T) {
+	a, err := ParseProfile(vlessTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseProfile(strings.Split(vlessTest, "#")[0] + "#x" + strings.Repeat("界", 70))
+	if err != nil || a.ID != b.ID || !utf8.ValidString(b.Name) || len(b.Name) > 128 {
+		t.Fatal("rename changed identity or damaged UTF-8", err)
+	}
+	cfg := DefaultConfig()
+	cfg.Settings.Server = "legacy"
+	a.ID = "legacy"
+	cfg.Sources = []Source{{Servers: []Profile{a}}}
+	cfg.UpgradeProfileIDs()
+	if cfg.Settings.Server != b.ID {
+		t.Fatal("lost pinned server")
+	}
+}
 
 func TestProfileIdentityAndOuterTransport(t *testing.T) {
 	p, err := ParseProfile(vlessTest)
@@ -31,6 +51,23 @@ func TestProfileIdentityAndOuterTransport(t *testing.T) {
 		t.Fatal("QUIC-only strategy must not claim obfuscated UDP support")
 	}
 }
+func TestTrojanStreamTransportsAndXHTTPPadding(t *testing.T) {
+	for _, network := range []string{"ws", "grpc", "httpupgrade"} {
+		profile, err := ParseProfile("trojan://fixture@server.example:443?security=tls&type=" + network)
+		if err != nil || profile.Network != network {
+			t.Fatalf("Trojan %s: %v", network, err)
+		}
+	}
+	const xhttp = "vless://c5500fe8-ec31-4afa-93f6-e98f9db3f475@server.example:443?type=xhttp&security=tls"
+	profile, err := ParseProfile(xhttp + "&x_padding_bytes=400-800")
+	if err != nil || string(profile.Extra) != `{"xPaddingBytes":"400-800"}` {
+		t.Fatalf("XHTTP padding was not passed to the profile: %v", err)
+	}
+	if _, err = ParseProfile(xhttp + "&x_padding_bytes=800-400"); err == nil {
+		t.Fatal("accepted a reversed XHTTP padding range")
+	}
+}
+
 func TestRejectsUnprotectedOrAmbiguousProfiles(t *testing.T) {
 	for _, link := range []string{
 		"vless://7822b3d8-506a-401e-992c-2784c932ead0@example.com:443?security=none",
